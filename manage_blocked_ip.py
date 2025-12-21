@@ -1,41 +1,86 @@
-#!/usr/local/bin/python3
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "requests",
+#     "click",
+# ]
+# ///
 
-import argparse
+
 import json
 
+import click
 import requests
 
 
-def get_blocked_ip_details_from_expressway(
+@click.group()
+@click.option(
+    "--api_username", required=True, help="Expressway username with API access"
+)
+@click.option(
+    "--api_password",
+    required=True,
+    help="Creds for the Expressway API username provided above",
+)
+@click.option(
+    "--expe_hostname", required=True, help="Expressway E primary peer hostname"
+)
+@click.pass_context
+def cli(ctx, api_username: str, api_password: str, expe_hostname: str):
+    """Expressway IP management tool."""
+    ctx.ensure_object(dict)
+    ctx.obj["api_username"] = api_username
+    ctx.obj["api_password"] = api_password
+    ctx.obj["expe_hostname"] = expe_hostname
+
+
+def fetch_blocked_ip_details(
     api_username: str, api_password: str, expe_hostname: str
 ) -> dict | None:
+    """Helper function that actually fetches the data."""
     uri = f"https://{expe_hostname}/api/management/status/fail2banbannedaddress"
+    response = requests.get(uri, auth=(api_username, api_password), verify=False)
+    if response.status_code == 200:
+        return json.loads(response.text)
+    response.raise_for_status()
+    return None
+
+
+@cli.command()
+@click.pass_context
+def get_blocked(ctx) -> None:
+    """Get details of all blocked IPs."""
     try:
-        response = requests.get(
-            uri, auth=(api_username, api_password), verify=False
-        )  # for production create secure connection
-        if response.status_code == 200:
-            output = json.loads(response.text)
-            return output
-        else:
-            response.raise_for_status()
+        output = fetch_blocked_ip_details(
+            ctx.obj["api_username"],
+            ctx.obj["api_password"],
+            ctx.obj["expe_hostname"],
+        )
+        if output:
+            for resp in output:
+                node = resp["peer"]
+                blocked_ip = [record["banned_address"] for record in resp["records"]]
+                print(f"node {node} has blocked_ips {blocked_ip}")
     except Exception as err:
         print(f"Unable to get the banned ip address details from Expressway {err}")
         raise
 
 
-def unblock_ip_from_expressway(
-    api_username: str, api_password: str, expe_hostname: str, ip_to_unblock: str
-) -> None:
-    response = get_blocked_ip_details_from_expressway(
-        api_username, api_password, expe_hostname
-    )  # Retrieves the details of all blocked ips
+@cli.command()
+@click.option("--ip_to_unblock", required=True, help="Enter the ip address to unblock")
+@click.pass_context
+def unblock(ctx, ip_to_unblock: str) -> None:
+    """Unblock a specific IP address."""
+    response = fetch_blocked_ip_details(
+        ctx.obj["api_username"],
+        ctx.obj["api_password"],
+        ctx.obj["expe_hostname"],
+    )
     if response:
-        for resp in response:
-            blocked_records = resp["records"]
-            for record in blocked_records:
+        for blocked_resp in response:
+            for record in blocked_resp["records"]:
                 if ip_to_unblock in record["banned_address"]:
-                    uri = f"https://{resp['peer']}/api/management/commands/fail2ban"
+                    uri = f"https://{blocked_resp['peer']}/api/management/commands/fail2ban"
                     body = {
                         "uuid": record["uuid"],
                         "jail": record["jail"],
@@ -48,45 +93,19 @@ def unblock_ip_from_expressway(
                         "X-CSRF-Header": "true",
                     }
                     try:
-                        response = requests.post(
+                        resp = requests.post(
                             url=uri,
                             data=body,
                             headers=headers,
-                            auth=(api_username, api_password),
+                            auth=(ctx.obj["api_username"], ctx.obj["api_password"]),
                             timeout=30,
-                            verify=False,  # SSL verification, set to true for Prod.
+                            verify=False,
                         )
-                        response.raise_for_status()
-                        result = response.json()
+                        resp.raise_for_status()
                         print(f"Successfully queued unban for IP {ip_to_unblock}")
-                        print(result)
                     except Exception as err:
                         print(f"Received exception while unbanning the ip {err}")
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--ip", type=str, help="Enter the ip address to unblock")
-    parser.add_argument(
-        "--username",
-        type=str,
-        help="Expressway username with API access",
-    )
-    parser.add_argument(
-        "--password",
-        type=str,
-        help="Creds for the Expressway API username provided above",
-    )
-    parser.add_argument(
-        "--expe_hostname",
-        type=str,
-        help="Expressway E primary peer hostname",
-    )
-    args = parser.parse_args()
-    unblock_ip_from_expressway(
-        args.username, args.password, args.expe_hostname, args.ip
-    )
-
-
 if __name__ == "__main__":
-    main()
+    cli()
