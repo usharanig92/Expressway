@@ -30,7 +30,7 @@ Options:
 Commands:
   get-blocked  Get details of all blocked IPs.
   unblock      Unblock a specific IP address.
-'''
+```
 
 ### Retrieving the details of the blocked ip
 
